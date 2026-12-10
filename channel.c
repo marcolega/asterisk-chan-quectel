@@ -315,7 +315,7 @@ static void disactivate_call(struct cpvt* cpvt)
 
 	if(cpvt->channel && CPVT_TEST_FLAG(cpvt, CALL_FLAG_ACTIVATED))
 	{
-                if (strcmp(CONF_UNIQ(pvt, quec_uac),"1") == 0) snd_pcm_drop(pvt->icard);
+                if (strcmp(CONF_UNIQ(pvt, quec_uac),"1") == 0) { if (pvt->icard) snd_pcm_drop(pvt->icard); }
 		else mixb_detach(&cpvt->pvt->a_write_mixb, &cpvt->mixstream);
 		ast_channel_set_fd (cpvt->channel, 1, -1);
 		ast_channel_set_fd (cpvt->channel, 0, -1);
@@ -364,13 +364,13 @@ static void activate_call(struct cpvt* cpvt)
 	{
 		// FIXME: reset possition?
 		if (strcmp(CONF_UNIQ(pvt, quec_uac),"1") != 0) mixb_attach(&pvt->a_write_mixb, &cpvt->mixstream);
-                else {
+                else if (pvt_soundcard_open(pvt) == 0) {
 	        snd_pcm_state_t state;
 	        state = snd_pcm_state(pvt->icard);
-	        if ((state != SND_PCM_STATE_PREPARED) && (state != SND_PCM_STATE_RUNNING)) {
+	        if ((state != SND_PCM_STATE_PREPARED) && (state != SND_PCM_STATE_RUNNING))
                 snd_pcm_prepare(pvt->icard);
+	        if (snd_pcm_state(pvt->icard) != SND_PCM_STATE_RUNNING)
                 snd_pcm_start(pvt->icard);
-                                                                                            }
                       }                
 //		rb_init (&cpvt->a_write_rb, cpvt->a_write_buf, sizeof (cpvt->a_write_buf));
 //		cpvt->write = pvt->a_write_rb.write;
@@ -825,8 +825,8 @@ e_return:
 	static struct ast_frame f;
 	static short __buf[FRAME_SIZE2 + AST_FRIENDLY_OFFSET / 2];
 	short *buf;
-	static int readpos = 0;
-	static int left = FRAME_SIZE2;
+	int readpos = pvt->uac_readpos;
+	int left = FRAME_SIZE2 - readpos;
 	snd_pcm_state_t state;
 	int r = 0;
 
@@ -868,11 +868,13 @@ e_return:
 	}
 	readpos += r;
 	left -= r;
+	pvt->uac_readpos = readpos;
 
 	if (readpos >= FRAME_SIZE2) {
 		/* A real frame */
 		readpos = 0;
 		left = FRAME_SIZE2;
+		pvt->uac_readpos = 0;
 #if 0
                 if (ast_channel_state(channel) != AST_STATE_UP){
 			/* Don't transmit unless it's up */
@@ -1144,6 +1146,11 @@ e_return:
 	while (ast_mutex_trylock (&pvt->lock))
 	{
 		CHANNEL_DEADLOCK_AVOIDANCE (channel);
+	}
+	if (!pvt->ocard) {
+		/* sound card not open yet (call not active) */
+		ast_mutex_unlock (&pvt->lock);
+		return 0;
 	}
 	if (f->datalen > sizeof(sizbuf) - sizpos) {
 		ast_log(LOG_WARNING, "Frame too large\n");

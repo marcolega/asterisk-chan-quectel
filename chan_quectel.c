@@ -192,25 +192,58 @@ static snd_pcm_t *alsa_card_init(char *dev, snd_pcm_stream_t stream,struct pvt *
 	return handle;
 }
 
-static int soundcard_init(struct pvt * pvt)
+/*!
+ * \brief UAC: open the ALSA capture and playback devices.
+ * Called when a call becomes active, so the USB audio stream is configured
+ * only while the modem is in a call (not once at connect time for days).
+ * \return 0 on success, -1 on error (nothing left open)
+ */
+EXPORT_DEF int pvt_soundcard_open(struct pvt * pvt)
 {
+	if (pvt->icard && pvt->ocard)
+		return 0;
+	pvt_soundcard_close(pvt);
 
-       pvt->icard = alsa_card_init(CONF_UNIQ(pvt, alsadev), SND_PCM_STREAM_CAPTURE,pvt);
+	pvt->icard = alsa_card_init(CONF_UNIQ(pvt, alsadev), SND_PCM_STREAM_CAPTURE,pvt);
 	if (!pvt->icard) {
-			ast_log(LOG_ERROR, "Problem opening ALSA capture device %s \n",CONF_UNIQ(pvt, alsadev));
-			return -1;
-        }
-	pvt->ocard = alsa_card_init(CONF_UNIQ(pvt, alsadev), SND_PCM_STREAM_PLAYBACK,pvt);
-
-	if (!pvt->ocard) {
-		ast_log(LOG_ERROR, "Problem opening ALSA playback device %s \n",CONF_UNIQ(pvt, alsadev));
+		ast_log(LOG_ERROR, "[%s] Problem opening ALSA capture device %s\n", PVT_ID(pvt), CONF_UNIQ(pvt, alsadev));
+		pvt_soundcard_close(pvt);
 		return -1;
 	}
-	ast_verb (2, "Sound Card %s Initialized\n", CONF_UNIQ(pvt, alsadev));
-        snd_pcm_prepare(pvt->icard);
-        snd_pcm_drop(pvt->icard);
+	pvt->ocard = alsa_card_init(CONF_UNIQ(pvt, alsadev), SND_PCM_STREAM_PLAYBACK,pvt);
+	if (!pvt->ocard) {
+		ast_log(LOG_ERROR, "[%s] Problem opening ALSA playback device %s\n", PVT_ID(pvt), CONF_UNIQ(pvt, alsadev));
+		pvt_soundcard_close(pvt);
+		return -1;
+	}
+	pvt->uac_readpos = 0;
+	snd_pcm_prepare(pvt->icard);
+	ast_verb (3, "[%s] Sound Card %s opened\n", PVT_ID(pvt), CONF_UNIQ(pvt, alsadev));
+	return 0;
+}
 
-	return writedev;}
+/*!
+ * \brief UAC: close the ALSA devices (end of last call, disconnect)
+ */
+EXPORT_DEF void pvt_soundcard_close(struct pvt * pvt)
+{
+	int was_open = pvt->icard || pvt->ocard;
+
+	if (pvt->icard) {
+		snd_pcm_drop(pvt->icard);
+		snd_pcm_close(pvt->icard);
+		pvt->icard = NULL;
+	}
+	if (pvt->ocard) {
+		snd_pcm_drop(pvt->ocard);
+		snd_pcm_close(pvt->ocard);
+		pvt->ocard = NULL;
+	}
+	pvt->audio_fd = -1;
+	pvt->uac_readpos = 0;
+	if (was_open)
+		ast_verb (3, "[%s] Sound Card %s closed\n", PVT_ID(pvt), CONF_UNIQ(pvt, alsadev));
+}
 
 
 static int public_state_init(struct public_state * state);
@@ -420,10 +453,8 @@ static void disconnect_quectel (struct pvt* pvt)
 	}
 	at_queue_flush(pvt);
 	pvt->last_dialed_cpvt = NULL;
-        if (strcmp(CONF_UNIQ(pvt, quec_uac),"1") == 0) {
-	if (pvt->icard) snd_pcm_close(pvt->icard);
-	if (pvt->ocard)	snd_pcm_close(pvt->ocard);
-                                                       }
+        if (strcmp(CONF_UNIQ(pvt, quec_uac),"1") == 0)
+		pvt_soundcard_close(pvt);
 	else closetty (pvt->audio_fd, &pvt->alock);
 
 	closetty (pvt->data_fd, &pvt->dlock);
@@ -837,7 +868,8 @@ static void pvt_start(struct pvt * pvt)
 		return;
 	}
         if (strcmp(CONF_UNIQ(pvt, quec_uac),"1") == 0) {
-             if (pvt->audio_fd < 0) if (soundcard_init(pvt) < 0) disconnect_quectel (pvt);
+		/* UAC: the sound card is opened per call, see activate_call() */
+		pvt->audio_fd = -1;
                                                         }
         else {
 	// TODO: delay until device activate voice call or at pvt_on_create_1st_channel()
@@ -1031,6 +1063,8 @@ EXPORT_DEF void pvt_on_create_1st_channel(struct pvt* pvt)
 #/* */
 EXPORT_DEF void pvt_on_remove_last_channel(struct pvt* pvt)
 {
+	if (strcmp(CONF_UNIQ(pvt, quec_uac),"1") == 0)
+		pvt_soundcard_close(pvt);
 	if (pvt->a_timer)
 	{
 		ast_timer_close(pvt->a_timer);
@@ -1618,8 +1652,8 @@ EXPORT_DEF void pvt_dsp_setup(struct pvt * pvt, const char * id, dc_dtmf_setting
 		}
 	}
 
-	/* wake up and initialize dsp */
-	if(dtmf_new != DC_DTMF_SETTING_OFF)
+	/* wake up and initialize dsp (not needed when the modem detects DTMF) */
+	if(dtmf_new != DC_DTMF_SETTING_OFF && dtmf_new != DC_DTMF_SETTING_MODEM)
 	{
 		pvt->dsp = ast_dsp_new();
 		if(pvt->dsp)

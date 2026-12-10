@@ -14,7 +14,7 @@ static struct ast_jb_conf jbconf_default =
 };
 
 
-static const char * const dtmf_values[] = { "off", "inband", "relax" };
+static const char * const dtmf_values[] = { "off", "inband", "relax", "modem" };
 
 EXPORT_DEF int dc_dtmf_str2setting(const char * value)
 {

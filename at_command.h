@@ -75,6 +75,7 @@
 	_( AT_CHLD_2,       "AT+CHLD=2") \
 	_( AT_CHLD_3,       "AT+CHLD=3") \
 	_( AT_CLCC,         "AT+CLCC") \
+	_( AT_QTONEDET,     "AT+QTONEDET") \
 /* AT_COMMANDS_TABLE */
 
 typedef enum {
@@ -113,6 +114,8 @@ EXPORT_DECL int at_enqueue_set_ccwa(struct cpvt *cpvt, unsigned call_waiting);
 EXPORT_DECL int at_enqueue_reset(struct cpvt *cpvt);
 EXPORT_DECL int at_enqueue_dial(struct cpvt *cpvt, const char *number, int clir);
 EXPORT_DECL int at_enqueue_answer(struct cpvt *cpvt);
+struct pvt;
+EXPORT_DECL int at_enqueue_tonedet(struct pvt *pvt);
 EXPORT_DECL int at_enqueue_user_cmd(struct cpvt *cpvt, const char *input);
 EXPORT_DECL void at_retrieve_next_sms(struct cpvt *cpvt, at_cmd_suppress_error_t suppress_error);
 EXPORT_DECL int at_enqueue_retrieve_sms(struct cpvt *cpvt, int index, at_cmd_suppress_error_t suppress_error);

@@ -42,6 +42,7 @@ typedef enum {
 	DC_DTMF_SETTING_OFF = 0,
 	DC_DTMF_SETTING_INBAND,
 	DC_DTMF_SETTING_RELAX,
+	DC_DTMF_SETTING_MODEM,		/*!< detected by the modem (AT+QTONEDET), no inband detection */
 } dc_dtmf_setting_t;
 
 /*

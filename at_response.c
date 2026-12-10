@@ -166,6 +166,57 @@ static int at_response_cend (struct pvt * pvt, const char* str)
 }
 
 
+/*!
+ * \brief Handle +QTONEDET: <code> (DTMF detected by the modem, dtmf=modem)
+ * <code> is the ASCII code of the digit, e.g. 49 = '1', 35 = '#', 42 = '*'
+ */
+static int at_response_qtonedet (struct pvt* pvt, const char* str)
+{
+	int code;
+	char digit;
+	struct cpvt* cpvt;
+	struct timeval now = ast_tvnow();
+	struct ast_frame f;
+
+	if (sscanf(str, "+QTONEDET: %d", &code) != 1) {
+		ast_log (LOG_ERROR, "[%s] Error parsing QTONEDET '%s'\n", PVT_ID(pvt), str);
+		return 0;
+	}
+	digit = (char) code;
+	if (!((digit >= '0' && digit <= '9') || digit == '*' || digit == '#' || (digit >= 'A' && digit <= 'D'))) {
+		ast_debug (1, "[%s] Ignoring QTONEDET code %d\n", PVT_ID(pvt), code);
+		return 0;
+	}
+	if (CONF_SHARED(pvt, dtmf) != DC_DTMF_SETTING_MODEM) {
+		return 0;
+	}
+
+	/* same digit repeated too fast: treat as duplicate report */
+	if (pvt->dtmf_digit == digit && !ast_tvzero(pvt->dtmf_end_time)
+		&& ast_tvdiff_ms(now, pvt->dtmf_end_time) < CONF_SHARED(pvt, mindtmfinterval)) {
+		ast_debug (1, "[%s] DTMF %c ignored, repeated within %d ms\n", PVT_ID(pvt), digit, CONF_SHARED(pvt, mindtmfinterval));
+		return 0;
+	}
+
+	cpvt = active_cpvt(pvt);
+	if (!cpvt || !cpvt->channel) {
+		ast_debug (1, "[%s] DTMF %c without active channel, ignored\n", PVT_ID(pvt), digit);
+		return 0;
+	}
+
+	pvt->dtmf_digit = digit;
+	pvt->dtmf_end_time = now;
+	ast_verb (4, "[%s] Modem DTMF '%c'\n", PVT_ID(pvt), digit);
+
+	memset(&f, 0, sizeof(f));
+	f.frametype = AST_FRAME_DTMF_END;
+	f.subclass.integer = digit;
+	f.len = 100;
+	f.src = AST_MODULE;
+	ast_queue_frame (cpvt->channel, &f);
+	return 0;
+}
+
 static int at_response_ok (struct pvt* pvt, at_res_t res)
 {
 	const at_queue_task_t * task = at_queue_head_task (pvt);
@@ -278,6 +329,8 @@ static int at_response_ok (struct pvt* pvt, at_res_t res)
 					pvt->initialized = 1;
 					ast_verb (3, "[%s] Quectel initialized and ready\n", PVT_ID(pvt));
 					manager_event_device_status(PVT_ID(pvt), "Initialize");
+					if (CONF_SHARED(pvt, dtmf) == DC_DTMF_SETTING_MODEM)
+						at_enqueue_tonedet(pvt);
 				}
 				break;
 
@@ -312,11 +365,17 @@ static int at_response_ok (struct pvt* pvt, at_res_t res)
 					pvt->initialized = 1;
 					ast_verb (3, "[%s] Quectel initialized and ready\n", PVT_ID(pvt));
 					manager_event_device_status(PVT_ID(pvt), "Initialize");
+					if (CONF_SHARED(pvt, dtmf) == DC_DTMF_SETTING_MODEM)
+						at_enqueue_tonedet(pvt);
 				}
 				break;
 			case CMD_AT_DDSETEX0:
                                 pvt->t0 = 0;
 				ast_debug (1, "[%s] %s sent successfully\n", PVT_ID(pvt), at_cmd2str (ecmd->cmd));
+				break;
+
+			case CMD_AT_QTONEDET:
+				ast_verb (3, "[%s] Modem DTMF detection enabled\n", PVT_ID(pvt));
 				break;
 			case CMD_AT_CHUP:
      
@@ -655,6 +714,11 @@ static int at_response_error (struct pvt* pvt, at_res_t res)
 			case CMD_AT_CLVL:
 				ast_debug (1, "[%s] Audio level synchronization failed at step %d/%d\n", PVT_ID(pvt), pvt->volume_sync_step, VOLUME_SYNC_DONE-1);
 				pvt->volume_sync_step = VOLUME_SYNC_BEGIN;
+				break;
+
+			case CMD_AT_QTONEDET:
+				ast_log (LOG_WARNING, "[%s] Modem DTMF detection (AT+QTONEDET) not available, falling back to inband 'relax'\n", PVT_ID(pvt));
+				pvt_dsp_setup(pvt, PVT_ID(pvt), DC_DTMF_SETTING_RELAX);
 				break;
 
 			case CMD_AT_CUSD:
@@ -2163,6 +2227,9 @@ int at_response (struct pvt* pvt, const struct iovec iov[2], int iovcnt, at_res_
 
 			case RES_CCWA:
 				return at_response_ccwa (pvt, str);
+
+			case RES_QTONEDET:
+				return at_response_qtonedet (pvt, str);
 
 			case RES_BUSY:
 				ast_log (LOG_ERROR, "[%s] Receive BUSY\n", PVT_ID(pvt));

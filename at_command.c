@@ -527,9 +527,9 @@ EXPORT_DEF int at_enqueue_dial(struct cpvt *cpvt, const char *number, int clir)
         if (pvt->is_simcom) {
 	err = at_fill_generic_cmd(&cmds[cmdsno], "AT+CPCMREG=0;D%s;\r", number); }
         else if (strcmp(CONF_UNIQ(pvt, quec_uac),"1") == 0) {
-        /* UAC: toggle QAUDMOD to rebuild the modem audio path, it can silently
-         * lose the USB audio route (call is mute until the audio mode changes) */
-        err = at_fill_generic_cmd(&cmds[cmdsno], "AT+QAUDMOD=3;+QAUDMOD=0;+QPCMV=0;+QPCMV=1,2;D%s;\r", number); }
+        /* UAC: the EG25-G only routes call audio to/from USB with QAUDMOD=3
+         * (no handset DSP); force it on every call in case it was changed */
+        err = at_fill_generic_cmd(&cmds[cmdsno], "AT+QAUDMOD=3;+QPCMV=0;+QPCMV=1,2;D%s;\r", number); }
         else {
         err = at_fill_generic_cmd(&cmds[cmdsno], "AT+QPCMV=0;+QPCMV=1,0;D%s;\r", number); }
 	if(err)
@@ -580,8 +580,8 @@ EXPORT_DEF int at_enqueue_answer(struct cpvt *cpvt)
              if (pvt->is_simcom) {
 		cmd1 = "AT+CPCMREG=0;A\r"; }
              else if (strcmp(CONF_UNIQ(pvt, quec_uac),"1") == 0) { 
-                /* UAC: rebuild modem audio path, see at_enqueue_dial() */
-                cmd1 = "AT+QAUDMOD=3;+QAUDMOD=0;+QPCMV=0;+QPCMV=1,2;A\r"; }
+                /* UAC: force QAUDMOD=3, see at_enqueue_dial() */
+                cmd1 = "AT+QAUDMOD=3;+QPCMV=0;+QPCMV=1,2;A\r"; }
              else { 
                 cmd1 = "AT+QPCMV=0;+QPCMV=1,0;A\r"; }
 
@@ -1000,3 +1000,19 @@ EXPORT_DEF void at_hangup_immediality(struct cpvt* cpvt)
 		at_write(cpvt->pvt, buf, length);
 }
 
+
+/*!
+ * \brief Enable the modem DTMF detector (AT+QTONEDET=1), used with dtmf=modem.
+ * Detected tones arrive as +QTONEDET: <ascii code> URCs.
+ * \param pvt -- pvt structure
+ * \return 0 on success
+ */
+EXPORT_DEF int at_enqueue_tonedet(struct pvt *pvt)
+{
+	static const char cmd[] = "AT+QTONEDET=1\r";
+	static const at_queue_cmd_t cmds[] = {
+		ATQ_CMD_DECLARE_STIT(CMD_AT_QTONEDET, cmd, ATQ_CMD_TIMEOUT_MEDIUM, 0),
+	};
+
+	return at_queue_insert_const(&pvt->sys_chan, cmds, ITEMS_OF(cmds), 0);
+}

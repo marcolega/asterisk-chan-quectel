@@ -141,6 +141,7 @@ typedef struct pvt
 	pthread_t		monitor_thread;			/*!< monitor (at commands reader) thread handle */
 
         snd_pcm_t               *icard, *ocard;
+	int			uac_readpos;			/*!< UAC: samples already read into the current frame */
 	int			audio_fd;			/*!< audio descriptor */
 	int			data_fd;			/*!< data descriptor */
 	char			* alock;			/*!< name of lockfile for audio */
@@ -269,6 +270,8 @@ EXPORT_DECL char* rssi2dBm(int rssi, char* buf, unsigned len);
 
 EXPORT_DECL void pvt_on_create_1st_channel(struct pvt* pvt);
 EXPORT_DECL void pvt_on_remove_last_channel(struct pvt* pvt);
+EXPORT_DECL int pvt_soundcard_open(struct pvt * pvt);
+EXPORT_DECL void pvt_soundcard_close(struct pvt * pvt);
 EXPORT_DECL void pvt_reload(restate_time_t when);
 EXPORT_DECL int pvt_enabled(const struct pvt * pvt);
 EXPORT_DECL void pvt_try_restate(struct pvt * pvt);
