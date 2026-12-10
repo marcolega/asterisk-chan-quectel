@@ -35,6 +35,7 @@ static int dc_uconfig_fill(struct ast_config * cfg, const char * cat, struct dc_
 	const char * imsi;
 	const char * quec_uac;
 	const char * alsadev;
+	const char * uac_audmod;
 
 	audio_tty = ast_variable_retrieve (cfg, cat, "audio");
 	data_tty  = ast_variable_retrieve (cfg, cat, "data");
@@ -42,6 +43,7 @@ static int dc_uconfig_fill(struct ast_config * cfg, const char * cat, struct dc_
 	imsi = ast_variable_retrieve (cfg, cat, "imsi");
         quec_uac = ast_variable_retrieve (cfg, cat, "quec_uac");
         alsadev = ast_variable_retrieve (cfg, cat, "alsadev");
+	uac_audmod = ast_variable_retrieve (cfg, cat, "uac_audmod");
 
 	if(imei && strlen(imei) != IMEI_SIZE) {
 		ast_log (LOG_WARNING, "[%s] Ignore invalid IMEI value '%s'\n", cat, imei);
@@ -77,6 +79,18 @@ static int dc_uconfig_fill(struct ast_config * cfg, const char * cat, struct dc_
 	ast_copy_string (config->imsi,		S_OR(imsi, ""),	     sizeof (config->imsi));
 	ast_copy_string (config->quec_uac,	S_OR(quec_uac, ""),  sizeof (config->quec_uac));
 	ast_copy_string (config->alsadev,	S_OR(alsadev, ""),   sizeof (config->alsadev));
+
+	/* UAC audio mode forced before each call: 0..3, or none/-1 to leave the modem as it is */
+	config->uac_audmod = 3;
+	if (uac_audmod) {
+		if (!strcasecmp(uac_audmod, "none") || !strcmp(uac_audmod, "-1")) {
+			config->uac_audmod = -1;
+		} else if (strlen(uac_audmod) == 1 && uac_audmod[0] >= '0' && uac_audmod[0] <= '3') {
+			config->uac_audmod = uac_audmod[0] - '0';
+		} else {
+			ast_log (LOG_WARNING, "[%s] Ignore invalid uac_audmod value '%s', using 3\n", cat, uac_audmod);
+		}
+	}
 
 	return 0;
 }

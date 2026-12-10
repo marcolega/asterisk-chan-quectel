@@ -527,9 +527,11 @@ EXPORT_DEF int at_enqueue_dial(struct cpvt *cpvt, const char *number, int clir)
         if (pvt->is_simcom) {
 	err = at_fill_generic_cmd(&cmds[cmdsno], "AT+CPCMREG=0;D%s;\r", number); }
         else if (strcmp(CONF_UNIQ(pvt, quec_uac),"1") == 0) {
-        /* UAC: the EG25-G only routes call audio to/from USB with QAUDMOD=3
-         * (no handset DSP); force it on every call in case it was changed */
-        err = at_fill_generic_cmd(&cmds[cmdsno], "AT+QAUDMOD=3;+QPCMV=0;+QPCMV=1,2;D%s;\r", number); }
+        /* UAC: force AT+QAUDMOD=<uac_audmod> on every call (default 3, -1 = not sent) */
+        if (CONF_UNIQ(pvt, uac_audmod) >= 0)
+            err = at_fill_generic_cmd(&cmds[cmdsno], "AT+QAUDMOD=%d;+QPCMV=0;+QPCMV=1,2;D%s;\r", CONF_UNIQ(pvt, uac_audmod), number);
+        else
+            err = at_fill_generic_cmd(&cmds[cmdsno], "AT+QPCMV=0;+QPCMV=1,2;D%s;\r", number); }
         else {
         err = at_fill_generic_cmd(&cmds[cmdsno], "AT+QPCMV=0;+QPCMV=1,0;D%s;\r", number); }
 	if(err)
@@ -580,8 +582,15 @@ EXPORT_DEF int at_enqueue_answer(struct cpvt *cpvt)
              if (pvt->is_simcom) {
 		cmd1 = "AT+CPCMREG=0;A\r"; }
              else if (strcmp(CONF_UNIQ(pvt, quec_uac),"1") == 0) { 
-                /* UAC: force QAUDMOD=3, see at_enqueue_dial() */
-                cmd1 = "AT+QAUDMOD=3;+QPCMV=0;+QPCMV=1,2;A\r"; }
+                /* UAC: force AT+QAUDMOD=<uac_audmod>, see at_enqueue_dial() */
+                static const char * const uac_answer[] = {
+                    "AT+QAUDMOD=0;+QPCMV=0;+QPCMV=1,2;A\r",
+                    "AT+QAUDMOD=1;+QPCMV=0;+QPCMV=1,2;A\r",
+                    "AT+QAUDMOD=2;+QPCMV=0;+QPCMV=1,2;A\r",
+                    "AT+QAUDMOD=3;+QPCMV=0;+QPCMV=1,2;A\r",
+                };
+                int audmod = CONF_UNIQ(pvt, uac_audmod);
+                cmd1 = (audmod >= 0 && audmod <= 3) ? uac_answer[audmod] : "AT+QPCMV=0;+QPCMV=1,2;A\r"; }
              else { 
                 cmd1 = "AT+QPCMV=0;+QPCMV=1,0;A\r"; }
 
