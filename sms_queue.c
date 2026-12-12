@@ -69,11 +69,10 @@ int sms_queue_init(void) {
 void sms_queue_shutdown(void) {
   sms_task_t *task;
 
-  /* Signal shutdown */
-  sms_queue_shutdown_flag = 1;
-
-  /* Wake up worker thread */
+  /* Signal shutdown under the queue lock, so sms_queue_put() cannot add a
+   * task or signal the condition after it has been destroyed */
   AST_LIST_LOCK(&sms_queue);
+  sms_queue_shutdown_flag = 1;
   ast_cond_signal(&sms_queue_cond);
   AST_LIST_UNLOCK(&sms_queue);
 
@@ -104,11 +103,6 @@ int sms_queue_put(const char *imsi, const char *device_id, const char *sender,
                   const char *message, unsigned int delete_index) {
   sms_task_t *task;
 
-  if (sms_queue_shutdown_flag) {
-    ast_log(LOG_WARNING, "SMS queue is shutting down, rejecting task\n");
-    return -1;
-  }
-
   task = ast_calloc(1, sizeof(*task));
   if (!task) {
     ast_log(LOG_ERROR, "Failed to allocate SMS task\n");
@@ -127,6 +121,12 @@ int sms_queue_put(const char *imsi, const char *device_id, const char *sender,
   task->delete_index = delete_index;
 
   AST_LIST_LOCK(&sms_queue);
+  if (sms_queue_shutdown_flag || sms_worker_thread == AST_PTHREADT_NULL) {
+    AST_LIST_UNLOCK(&sms_queue);
+    ast_free(task);
+    ast_log(LOG_WARNING, "SMS queue is not running, leaving SMS on the modem\n");
+    return -1;
+  }
   AST_LIST_INSERT_TAIL(&sms_queue, task, entry);
   ast_cond_signal(&sms_queue_cond);
   AST_LIST_UNLOCK(&sms_queue);
