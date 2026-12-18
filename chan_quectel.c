@@ -471,6 +471,8 @@ static void disconnect_quectel (struct pvt* pvt)
 
 	pvt->dtmf_digit = 0;
 	pvt->rings = 0;
+	pvt->tonedet_retries = 0;
+	pvt->tonedet_retry_time = ast_tv(0, 0);
 
 //	else
 	{
@@ -685,6 +687,18 @@ static void* do_monitor_phone (void* data)
 		{
 			ast_log (LOG_NOTICE, "[%s] stopping by %s request\n", dev, dev_state2str(pvt->desired_state));
 			goto e_restart;
+		}
+
+		/* dtmf=modem: retry AT+QTONEDET=1 refused at init (modem not ready yet).
+		 * Checked at every wakeup of this loop (at least every DATA_READ_TIMEOUT),
+		 * the wait is not shortened on purpose: a timeout with a command
+		 * pending is taken as a lost modem */
+		if(!ast_tvzero(pvt->tonedet_retry_time)
+			&& ast_tvdiff_ms(pvt->tonedet_retry_time, ast_tvnow()) <= 0)
+		{
+			pvt->tonedet_retry_time = ast_tv(0, 0);
+			if(pvt->initialized && CONF_SHARED(pvt, dtmf) == DC_DTMF_SETTING_MODEM)
+				at_enqueue_tonedet(pvt);
 		}
 
 		t = at_queue_timeout(pvt);
@@ -1643,14 +1657,15 @@ EXPORT_DEF char* rssi2dBm(int rssi, char * buf, unsigned len)
 #/* */
 EXPORT_DEF void pvt_dsp_setup(struct pvt * pvt, const char * id, dc_dtmf_setting_t dtmf_new)
 {
-	/* first remove dsp if off or changed */
-	if(dtmf_new != CONF_SHARED(pvt, dtmf))
+	/* always remove the old dsp: a new one is created below when needed.
+	 * Freeing it only when dtmf_new differed from the configured value left
+	 * the inband detector of the dtmf=modem fallback active after modem
+	 * detection came back (configured value still 'modem'), and every digit
+	 * was then detected twice, by the modem and inband */
+	if(pvt->dsp)
 	{
-		if(pvt->dsp)
-		{
-			ast_dsp_free(pvt->dsp);
-			pvt->dsp = NULL;
-		}
+		ast_dsp_free(pvt->dsp);
+		pvt->dsp = NULL;
 	}
 
 	/* wake up and initialize dsp (not needed when the modem detects DTMF) */

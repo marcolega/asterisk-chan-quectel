@@ -377,6 +377,10 @@ static int at_response_ok (struct pvt* pvt, at_res_t res)
 
 			case CMD_AT_QTONEDET:
 				ast_verb (3, "[%s] Modem DTMF detection enabled\n", PVT_ID(pvt));
+				pvt->tonedet_retries = 0;
+				pvt->tonedet_retry_time = ast_tv(0, 0);
+				/* drop the inband detector a previous fallback may have left */
+				pvt_dsp_setup(pvt, PVT_ID(pvt), DC_DTMF_SETTING_MODEM);
 				break;
 			case CMD_AT_CHUP:
      
@@ -718,8 +722,23 @@ static int at_response_error (struct pvt* pvt, at_res_t res)
 				break;
 
 			case CMD_AT_QTONEDET:
-				ast_log (LOG_WARNING, "[%s] Modem DTMF detection (AT+QTONEDET) not available, falling back to inband 'relax'\n", PVT_ID(pvt));
-				pvt_dsp_setup(pvt, PVT_ID(pvt), DC_DTMF_SETTING_RELAX);
+				/* the modem may refuse it right after boot: retry later,
+				 * using inband detection meanwhile */
+				if(pvt->tonedet_retries < TONEDET_MAX_RETRIES)
+				{
+					pvt->tonedet_retries++;
+					pvt->tonedet_retry_time = ast_tvadd(ast_tvnow(), ast_tv(TONEDET_RETRY_DELAY, 0));
+					ast_log (LOG_NOTICE, "[%s] Modem DTMF detection (AT+QTONEDET) refused, retry %d/%d in %ds, inband 'relax' meanwhile\n",
+						PVT_ID(pvt), pvt->tonedet_retries, TONEDET_MAX_RETRIES, TONEDET_RETRY_DELAY);
+				}
+				else
+				{
+					pvt->tonedet_retry_time = ast_tv(0, 0);
+					ast_log (LOG_WARNING, "[%s] Modem DTMF detection (AT+QTONEDET) not available after %d retries, falling back to inband 'relax'\n",
+						PVT_ID(pvt), TONEDET_MAX_RETRIES);
+				}
+				if(pvt->real_dtmf != DC_DTMF_SETTING_RELAX)
+					pvt_dsp_setup(pvt, PVT_ID(pvt), DC_DTMF_SETTING_RELAX);
 				break;
 
 			case CMD_AT_CUSD:

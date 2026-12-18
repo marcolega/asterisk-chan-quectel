@@ -164,6 +164,11 @@ typedef struct pvt
 	struct timeval		dtmf_begin_time;		/*!< time of begin of last DTMF digit */
 	struct timeval		dtmf_end_time;			/*!< time of end of last DTMF digit */
 
+	int			tonedet_retries;		/*!< dtmf=modem: AT+QTONEDET=1 retries done after an ERROR */
+	struct timeval		tonedet_retry_time;		/*!< dtmf=modem: when to retry AT+QTONEDET=1, zero = no retry pending */
+#define TONEDET_MAX_RETRIES	6				/* the modem may refuse AT+QTONEDET right after boot */
+#define TONEDET_RETRY_DELAY	10				/* seconds between retries */
+
 	int			timeout;			/*!< used to set the timeout for data */
 #define DATA_READ_TIMEOUT	10000				/* 10 seconds */
 
