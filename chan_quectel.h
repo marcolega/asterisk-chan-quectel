@@ -169,6 +169,9 @@ typedef struct pvt
 #define TONEDET_MAX_RETRIES	6				/* the modem may refuse AT+QTONEDET right after boot */
 #define TONEDET_RETRY_DELAY	10				/* seconds between retries */
 
+	struct timeval		orphan_check_time;		/*!< when to look for calls hung up locally but not closed by the modem, zero = nothing to check */
+#define ORPHAN_CHECK_DELAY	3				/* seconds */
+
 	int			timeout;			/*!< used to set the timeout for data */
 #define DATA_READ_TIMEOUT	10000				/* 10 seconds */
 
@@ -202,6 +205,8 @@ typedef struct pvt
 	unsigned int		gsm_registered:1;		/*!< do we have an registration to a GSM */
 	unsigned int		dialing;			/*!< HW state; true from ATD response OK until CEND or CONN for this call idx */
 	unsigned int		ring:1;				/*!< HW state; true if has incoming call from first RING until CEND or CONN */
+	unsigned int		orphan_hangup:1;		/*!< hang up again the orphan calls still listed by the next AT+CLCC */
+	unsigned int		clcc_voice:1;			/*!< the AT+CLCC in progress listed at least one voice call */
 	unsigned int		cwaiting:1;			/*!< HW state; true if has incoming call waiting from first CCWA until CEND or CONN for */
 	unsigned int		outgoing_sms:1;			/*!< outgoing sms */
 	unsigned int		volume_sync_step:2;		/*!< volume synchronized stage */

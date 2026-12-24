@@ -473,6 +473,9 @@ static void disconnect_quectel (struct pvt* pvt)
 	pvt->rings = 0;
 	pvt->tonedet_retries = 0;
 	pvt->tonedet_retry_time = ast_tv(0, 0);
+	pvt->orphan_check_time = ast_tv(0, 0);
+	pvt->orphan_hangup = 0;
+	pvt->clcc_voice = 0;
 
 //	else
 	{
@@ -620,6 +623,18 @@ static void handle_expired_reports(struct pvt *pvt)
  * \retval 1 unloading
  */
 
+static int pvt_has_orphan (const struct pvt* pvt)
+{
+	const struct cpvt * cpvt;
+
+	AST_LIST_TRAVERSE(&pvt->chans, cpvt, entry) {
+		if(!cpvt->channel)
+			return 1;
+	}
+	return 0;
+}
+
+#/* */
 static void* do_monitor_phone (void* data)
 {
 	struct pvt*	pvt = (struct pvt*) data;
@@ -699,6 +714,20 @@ static void* do_monitor_phone (void* data)
 			pvt->tonedet_retry_time = ast_tv(0, 0);
 			if(pvt->initialized && CONF_SHARED(pvt, dtmf) == DC_DTMF_SETTING_MODEM)
 				at_enqueue_tonedet(pvt);
+		}
+
+		/* calls hung up locally whose end was never reported by the modem:
+		 * ask the list of calls, at_response_clcc_done() does the rest */
+		if(!ast_tvzero(pvt->orphan_check_time)
+			&& ast_tvdiff_ms(pvt->orphan_check_time, ast_tvnow()) <= 0)
+		{
+			pvt->orphan_check_time = ast_tv(0, 0);
+			if(pvt->initialized && pvt_has_orphan(pvt))
+			{
+				pvt->orphan_hangup = 1;
+				pvt->orphan_check_time = ast_tvadd(ast_tvnow(), ast_tv(ORPHAN_CHECK_DELAY, 0));
+				at_enqueue_clcc(&pvt->sys_chan);
+			}
 		}
 
 		t = at_queue_timeout(pvt);
