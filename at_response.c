@@ -12,6 +12,7 @@
 */
 #include "ast_config.h"
 
+#include <asterisk/causes.h>			/* AST_CAUSE_BUSY AST_CAUSE_NORMAL_CIRCUIT_CONGESTION */
 #include <asterisk/logger.h>			/* ast_debug() */
 #include <asterisk/pbx.h>			/* ast_pbx_start() */
 #include <sys/sysinfo.h>
@@ -88,6 +89,49 @@ static void request_clcc(struct pvt* pvt)
 	{
 		ast_log(LOG_ERROR, "[%s] Error enqueue List Current Calls request\n", PVT_ID(pvt));
 	}
+}
+
+/*!
+ * \brief All the +CLCC lines were received: drop the calls the modem no longer has
+ *
+ * Only calls without channel (already hung up on our side) are touched: without
+ * this a lost end of call report leaves the line busy until the next restart.
+ * \param pvt -- pvt structure
+ */
+static void at_response_clcc_done(struct pvt* pvt)
+{
+	struct cpvt * cpvt;
+	int again = pvt->orphan_hangup;
+
+	pvt->orphan_hangup = 0;
+
+	AST_LIST_TRAVERSE_SAFE_BEGIN(&pvt->chans, cpvt, entry) {
+		int alive = CPVT_TEST_FLAG(cpvt, CALL_FLAG_ALIVE);
+
+		CPVT_RESET_FLAGS(cpvt, CALL_FLAG_ALIVE);
+		if(cpvt->channel)
+			continue;
+
+		if(!alive)
+		{
+			ast_log (LOG_NOTICE, "[%s] Call idx %d (%s) is no more on the modem, line released\n", PVT_ID(pvt), cpvt->call_idx, call_state2str(cpvt->state));
+			change_channel_state(cpvt, CALL_STATE_RELEASED, 0);
+		}
+		else if(again && PVT_STATE(pvt, chansno) == 1)
+		{
+			ast_log (LOG_WARNING, "[%s] Call idx %d (%s) still on the modem after hangup, hanging up again\n", PVT_ID(pvt), cpvt->call_idx, call_state2str(cpvt->state));
+			at_enqueue_hangup(cpvt, cpvt->call_idx);
+		}
+	}
+	AST_LIST_TRAVERSE_SAFE_END;
+
+	if(!pvt->clcc_voice && PVT_NO_CHANS(pvt))
+	{
+		pvt->ring = 0;
+		pvt->dialing = 0;
+		pvt->cwaiting = 0;
+	}
+	pvt->clcc_voice = 0;
 }
 
 static int at_response_rcend (struct pvt * pvt, const char* str)
@@ -249,9 +293,13 @@ static int at_response_ok (struct pvt* pvt, at_res_t res)
 			case CMD_AT_CHLD_2:
 			case CMD_AT_CHLD_3:
 			case CMD_AT_CSCA:
-			case CMD_AT_CLCC:
 			case CMD_AT_CLIR:
 				ast_debug (3, "[%s] %s sent successfully\n", PVT_ID(pvt), at_cmd2str (ecmd->cmd));
+				break;
+
+			case CMD_AT_CLCC:
+				ast_debug (3, "[%s] %s sent successfully\n", PVT_ID(pvt), at_cmd2str (ecmd->cmd));
+				at_response_clcc_done(pvt);
 				break;
 
 			case CMD_AT_COPS_INIT:
@@ -349,6 +397,9 @@ static int at_response_ok (struct pvt* pvt, at_res_t res)
 */
 				CPVT_SET_FLAGS(task->cpvt, CALL_FLAG_NEED_HANGUP);
 				ast_debug (1, "[%s] %s sent successfully for call id %d\n", PVT_ID(pvt), at_cmd2str (ecmd->cmd), task->cpvt->call_idx);
+				/* hung up before the modem accepted the dial: no hangup was sent */
+				if (ecmd->cmd == CMD_AT_D && task->cpvt != &pvt->sys_chan && !task->cpvt->channel)
+					at_enqueue_hangup(task->cpvt, task->cpvt->call_idx);
 				break;
 
 			case CMD_AT_CFUN:
@@ -896,7 +947,11 @@ static int at_response_orig (struct pvt* pvt, const char* str)
 	cpvt = pvt_find_cpvt(pvt, call_index);
 	if (cpvt)
 	{
-		if (cpvt->state == CALL_STATE_DIALING) cc_cause = 17;
+		/* Rang and then ended: the called party refused, BUSY as usual.
+		 * Never rang: the call failed in the network (no credit, no service...),
+		 * report a congestion so that the dialplan can try the next trunk */
+		if (cpvt->state == CALL_STATE_DIALING || cpvt->state == CALL_STATE_ALERTING)
+			cc_cause = CPVT_TEST_FLAG(cpvt, CALL_FLAG_ALERTED) ? AST_CAUSE_BUSY : AST_CAUSE_NORMAL_CIRCUIT_CONGESTION;
         if (pvt->call_estb) duration = uptime() - pvt->t0;
         pvt->call_estb = 0;
 		CPVT_RESET_FLAGS(cpvt, CALL_FLAG_NEED_HANGUP);
@@ -916,6 +971,15 @@ static int at_response_orig (struct pvt* pvt, const char* str)
 	return 0;
         }
 
+	if (sscanf (str, "^DSCI:%d,%*d,7,%d,%*s", &call_index, &call_type) == 2 && call_type == 0)
+	{
+		struct cpvt * cpvt = pvt_find_cpvt(pvt, call_index);
+
+		if (cpvt)
+			CPVT_SET_FLAGS(cpvt, CALL_FLAG_ALERTED);
+		ast_debug (1, "[%s] ALERTING call_index %d\n", PVT_ID(pvt), call_index);
+		return 0;
+	}
 
         if (sscanf (str, "^DSCI:%d,%*d,2,%d,%*s", &call_index, &call_type) != 2)
 	{
@@ -1227,12 +1291,6 @@ static int at_response_clcc (struct pvt* pvt, char* str)
 
 	if (pvt->initialized)
 	{
-		/* I think man is good until he proves the reverse */
-		AST_LIST_TRAVERSE(&pvt->chans, cpvt, entry)
-		{
-			CPVT_RESET_FLAGS(cpvt, CALL_FLAG_ALIVE);
-		}
-
 		for(;;)
 		{
 			p = strchr(str, '\r');
@@ -1241,11 +1299,14 @@ static int at_response_clcc (struct pvt* pvt, char* str)
 				ast_debug (3, "[%s] CLCC callidx %u dir %u state %u mode %u mpty %u number %s type %u\n",  PVT_ID(pvt), call_idx, dir, state, mode, mpty, number, type);
 				if(mode == CLCC_CALL_TYPE_VOICE && state <= CALL_STATE_WAITING)
 				{
+					pvt->clcc_voice = 1;
 					cpvt = pvt_find_cpvt(pvt, call_idx);
 					if(cpvt)
 					{
-						/* cpvt alive */
+						/* cpvt alive, see at_response_clcc_done() */
 						CPVT_SET_FLAGS(cpvt, CALL_FLAG_ALIVE);
+						if(state == CALL_STATE_ALERTING)
+							CPVT_SET_FLAGS(cpvt, CALL_FLAG_ALERTED);
 						if(dir == cpvt->dir)
 						{
 							if(mpty)
@@ -1351,13 +1412,6 @@ static int at_response_clcc (struct pvt* pvt, char* str)
 			{
 				ast_log (LOG_ERROR, "[%s] can't flip active and hold/waiting calls \n", PVT_ID(pvt));
 			}
-		}
-
-		/* dead cpvt only here */
-		AST_LIST_TRAVERSE(&pvt->chans, cpvt, entry)
-		{
-			if(!CPVT_TEST_FLAG(cpvt, CALL_FLAG_ALIVE))
-				change_channel_state(cpvt, CALL_STATE_RELEASED, 0);
 		}
 	}
 	return 0;
@@ -2053,7 +2107,8 @@ static int at_response_cimi (struct pvt* pvt, const char* str)
 static void at_response_busy(struct pvt* pvt, enum ast_control_frame_type control)
 {
 	const struct at_queue_task * task = at_queue_head_task (pvt);
-	struct cpvt* cpvt = task->cpvt;
+	/* the queue may be empty: NO CARRIER can come after the last response */
+	struct cpvt* cpvt = task ? task->cpvt : &pvt->sys_chan;
 
 	if(cpvt == &pvt->sys_chan)
 		cpvt = pvt->last_dialed_cpvt;

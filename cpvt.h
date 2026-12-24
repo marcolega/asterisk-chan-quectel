@@ -43,6 +43,7 @@ typedef enum {
 	CALL_FLAG_BRIDGE_LOOP	= 64,				/*!< internal, found channel bridged to channel on same device */
 	CALL_FLAG_BRIDGE_CHECK	= 128,				/*!< internal, we already do check for bridge loop */
 	CALL_FLAG_MULTIPARTY	= 256,				/*!< internal, CLCC mpty is 1 */
+	CALL_FLAG_ALERTED	= 512,				/*!< internal, outgoing call: the remote phone did ring */
 } call_flag_t;
 
 

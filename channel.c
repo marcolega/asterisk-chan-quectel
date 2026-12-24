@@ -426,6 +426,10 @@ static int channel_hangup (struct ast_channel* channel)
 
 		/* drop cpvt->channel reference */
 		cpvt->channel = NULL;
+
+		/* cpvt is freed when the modem reports the end of the call; if that
+		 * never happens the line would stay busy forever, so check it later */
+		pvt->orphan_check_time = ast_tvadd(ast_tvnow(), ast_tv(ORPHAN_CHECK_DELAY, 0));
 		ast_mutex_unlock (&pvt->lock);
 	}
 
