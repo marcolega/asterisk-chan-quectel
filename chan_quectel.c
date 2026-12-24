@@ -617,12 +617,7 @@ static void handle_expired_reports(struct pvt *pvt)
 }
 
 
-/*!
- * \brief Check if the module is unloading.
- * \retval 0 not unloading
- * \retval 1 unloading
- */
-
+#/* true if some call was hung up on our side but is still in the list */
 static int pvt_has_orphan (const struct pvt* pvt)
 {
 	const struct cpvt * cpvt;
@@ -634,7 +629,12 @@ static int pvt_has_orphan (const struct pvt* pvt)
 	return 0;
 }
 
-#/* */
+/*!
+ * \brief Check if the module is unloading.
+ * \retval 0 not unloading
+ * \retval 1 unloading
+ */
+
 static void* do_monitor_phone (void* data)
 {
 	struct pvt*	pvt = (struct pvt*) data;
