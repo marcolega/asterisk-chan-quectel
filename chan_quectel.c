@@ -93,7 +93,11 @@ static snd_pcm_t *alsa_card_init(char *dev, snd_pcm_stream_t stream,struct pvt *
 	snd_pcm_hw_params_t *hwparams = NULL;
 	snd_pcm_sw_params_t *swparams = NULL;
 	struct pollfd pfd;
-	snd_pcm_uframes_t period_size = PERIOD_FRAMES * 4;
+	/* Capture uses one 20 ms frame per period: the driver hands Asterisk one
+	 * frame (FRAME_SIZE2) per read, and with a 40 ms period the frames came
+	 * out in pairs, two back to back and then a 40 ms gap. Devices with a
+	 * small jitter buffer (a SIP door station) crackled on that. */
+	snd_pcm_uframes_t period_size = (stream == SND_PCM_STREAM_CAPTURE) ? FRAME_SIZE2 : PERIOD_FRAMES * 4;
 	snd_pcm_uframes_t buffer_size = 0;
 	unsigned int rate = DESIRED_RATE;
 	snd_pcm_uframes_t start_threshold, stop_threshold;
@@ -161,10 +165,26 @@ static snd_pcm_t *alsa_card_init(char *dev, snd_pcm_stream_t stream,struct pvt *
 	if (err < 0)
 		ast_log(LOG_ERROR, "start threshold: %s\n", snd_strerror(err));
 
-	if (stream == SND_PCM_STREAM_PLAYBACK)
+	if (stream == SND_PCM_STREAM_PLAYBACK) {
+		/* Playback never stops on an underrun: when a frame comes late the
+		 * modem gets silence, then the frame, instead of a stream stop and
+		 * restart. Frames from the network come in bursts (40 ms packets
+		 * with jitter from some SIP devices), and on firmware A0.305 a
+		 * few hundred stop/restart cycles in a call make the modem stop
+		 * taking playback data altogether. */
+		snd_pcm_uframes_t boundary = 0;
+
+		snd_pcm_sw_params_get_boundary(swparams, &boundary);
+		stop_threshold = boundary;
+		err = snd_pcm_sw_params_set_silence_threshold(handle, swparams, 0);
+		if (err < 0)
+			ast_log(LOG_ERROR, "silence threshold: %s\n", snd_strerror(err));
+		err = snd_pcm_sw_params_set_silence_size(handle, swparams, boundary);
+		if (err < 0)
+			ast_log(LOG_ERROR, "silence size: %s\n", snd_strerror(err));
+	} else {
 		stop_threshold = buffer_size;
-	else
-		stop_threshold = buffer_size;
+	}
 
 	err = snd_pcm_sw_params_set_stop_threshold(handle, swparams, stop_threshold);
 	if (err < 0)
@@ -218,6 +238,8 @@ EXPORT_DEF int pvt_soundcard_open(struct pvt * pvt)
 		return -1;
 	}
 	pvt->uac_readpos = 0;
+	pvt->uac_full_since = ast_tv(0, 0);
+	pvt->uac_xruns = pvt->uac_dropped = pvt->uac_resets = pvt->uac_write_errors = 0;
 	snd_pcm_prepare(pvt->icard);
 	ast_verb (3, "[%s] Sound Card %s opened\n", PVT_ID(pvt), CONF_UNIQ(pvt, alsadev));
 	return 0;
@@ -243,7 +265,8 @@ EXPORT_DEF void pvt_soundcard_close(struct pvt * pvt)
 	pvt->audio_fd = -1;
 	pvt->uac_readpos = 0;
 	if (was_open)
-		ast_verb (3, "[%s] Sound Card %s closed\n", PVT_ID(pvt), CONF_UNIQ(pvt, alsadev));
+		ast_verb (3, "[%s] Sound Card %s closed (playback: %u late frames, %u samples dropped, %u resets, %u write errors)\n",
+			PVT_ID(pvt), CONF_UNIQ(pvt, alsadev), pvt->uac_xruns, pvt->uac_dropped, pvt->uac_resets, pvt->uac_write_errors);
 }
 
 
