@@ -93,7 +93,11 @@ static snd_pcm_t *alsa_card_init(char *dev, snd_pcm_stream_t stream,struct pvt *
 	snd_pcm_hw_params_t *hwparams = NULL;
 	snd_pcm_sw_params_t *swparams = NULL;
 	struct pollfd pfd;
-	snd_pcm_uframes_t period_size = PERIOD_FRAMES * 4;
+	/* Capture uses one 20 ms frame per period: the driver hands Asterisk one
+	 * frame (FRAME_SIZE2) per read, and with a 40 ms period the frames came
+	 * out in pairs, two back to back and then a 40 ms gap. Devices with a
+	 * small jitter buffer (a SIP door station) crackled on that. */
+	snd_pcm_uframes_t period_size = (stream == SND_PCM_STREAM_CAPTURE) ? FRAME_SIZE2 : PERIOD_FRAMES * 4;
 	snd_pcm_uframes_t buffer_size = 0;
 	unsigned int rate = DESIRED_RATE;
 	snd_pcm_uframes_t start_threshold, stop_threshold;
