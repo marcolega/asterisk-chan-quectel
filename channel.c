@@ -1139,61 +1139,72 @@ e_return:
 	return 0;
              }
         else {
-	static char sizbuf[8000];
-	static int sizpos = 0;
-	int len = sizpos;
-	int res = 0;
-	/* size_t frames = 0; */
-	snd_pcm_state_t state;
-
+	/* UAC: write straight into the ALSA playback stream.
+	 * pvt->lock is held here, and the AT reader, the CLI and hangup all need
+	 * it: never wait for room in the buffer. Frames that do not fit are
+	 * dropped, and a stream that stops draining is reset. */
+	snd_pcm_sframes_t frames = f->datalen / 2;
+	snd_pcm_sframes_t res = 0;
+	int tries;
 
 	while (ast_mutex_trylock (&pvt->lock))
 	{
 		CHANNEL_DEADLOCK_AVOIDANCE (channel);
 	}
-	if (!pvt->ocard) {
+	if (!pvt->ocard || frames <= 0) {
 		/* sound card not open yet (call not active) */
 		ast_mutex_unlock (&pvt->lock);
 		return 0;
 	}
-	if (f->datalen > sizeof(sizbuf) - sizpos) {
-		ast_log(LOG_WARNING, "Frame too large\n");
-		res = -1;
+
+	for (tries = 0; tries < 2; tries++) {
+		res = snd_pcm_writei(pvt->ocard, f->data.ptr, frames);
+		if (res != -EPIPE && res != -ESTRPIPE)
+			break;
+		/* underrun (or suspend): recover and try once more */
+		pvt->uac_xruns++;
+		if (snd_pcm_recover(pvt->ocard, res, 1) < 0)
+			snd_pcm_prepare(pvt->ocard);
+	}
+
+	if (res == -EAGAIN)
+		res = 0;
+
+	if (res == frames) {
+		pvt->uac_full_since = ast_tv(0, 0);
+	} else if (res >= 0) {
+		/* no room for (all of) the frame: drop the rest */
+		pvt->uac_dropped += frames - res;
+		PVT_STAT(pvt, write_rb_overflow) ++;
+		PVT_STAT(pvt, write_rb_overflow_bytes) += (frames - res) * 2;
+		if (ast_tvzero(pvt->uac_full_since)) {
+			pvt->uac_full_since = ast_tvnow();
+		} else if (ast_tvdiff_ms(ast_tvnow(), pvt->uac_full_since) >= UAC_STALL_MS) {
+			snd_pcm_sframes_t avail = snd_pcm_avail(pvt->ocard);
+			snd_pcm_sframes_t delay = 0;
+			snd_pcm_state_t state = snd_pcm_state(pvt->ocard);
+
+			snd_pcm_delay(pvt->ocard, &delay);
+			pvt->uac_resets++;
+			if (pvt->uac_resets <= 3 || pvt->uac_resets % 30 == 0)
+				ast_log(LOG_WARNING, "[%s] UAC playback not draining for %ld ms (state %s, avail %ld, delay %ld, reset %u): resetting the playback stream\n",
+					PVT_ID(pvt), (long) ast_tvdiff_ms(ast_tvnow(), pvt->uac_full_since),
+					snd_pcm_state_name(state), (long) avail, (long) delay, pvt->uac_resets);
+			snd_pcm_drop(pvt->ocard);
+			snd_pcm_prepare(pvt->ocard);
+			pvt->uac_full_since = ast_tv(0, 0);
+		}
 	} else {
-		memcpy(sizbuf + sizpos, f->data.ptr, f->datalen);
-		len += f->datalen;
-		state = snd_pcm_state(pvt->ocard);
-		if (state == SND_PCM_STATE_XRUN)
+		pvt->uac_write_errors++;
+		if (pvt->uac_write_errors <= 3 || pvt->uac_write_errors % 100 == 0)
+			ast_log(LOG_WARNING, "[%s] UAC playback write error: %s (%u so far)\n", PVT_ID(pvt), snd_strerror(res), pvt->uac_write_errors);
+		if (snd_pcm_recover(pvt->ocard, res, 1) < 0)
 			snd_pcm_prepare(pvt->ocard);
-		while ((res = snd_pcm_writei(pvt->ocard, sizbuf, len / 2)) == -EAGAIN) {
-			usleep(1);
-		}
-		if (res == -EPIPE) {
-#if DEBUG
-			ast_debug(1, "XRUN write\n");
-#endif
-			snd_pcm_prepare(pvt->ocard);
-			while ((res = snd_pcm_writei(pvt->ocard, sizbuf, len / 2)) == -EAGAIN) {
-				usleep(1);
-			}
-			if (res != len / 2) {
-				ast_log(LOG_ERROR, "Write error: %s\n", snd_strerror(res));
-				res = -1;
-			} else if (res < 0) {
-				ast_log(LOG_ERROR, "Write error %s\n", snd_strerror(res));
-				res = -1;
-			}
-		} else {
-			if (res == -ESTRPIPE)
-				ast_log(LOG_ERROR, "You've got some big problems\n");
-			else if (res < 0)
-				ast_log(LOG_NOTICE, "Error %d on write\n", res);
-		}
 	}
 
 	ast_mutex_unlock (&pvt->lock);
 
-	return res >= 0 ? 0 : res;
+	return 0;
            }
 }
 #undef subclass_integer

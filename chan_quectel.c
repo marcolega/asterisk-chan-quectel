@@ -218,6 +218,8 @@ EXPORT_DEF int pvt_soundcard_open(struct pvt * pvt)
 		return -1;
 	}
 	pvt->uac_readpos = 0;
+	pvt->uac_full_since = ast_tv(0, 0);
+	pvt->uac_xruns = pvt->uac_dropped = pvt->uac_resets = pvt->uac_write_errors = 0;
 	snd_pcm_prepare(pvt->icard);
 	ast_verb (3, "[%s] Sound Card %s opened\n", PVT_ID(pvt), CONF_UNIQ(pvt, alsadev));
 	return 0;
@@ -243,7 +245,8 @@ EXPORT_DEF void pvt_soundcard_close(struct pvt * pvt)
 	pvt->audio_fd = -1;
 	pvt->uac_readpos = 0;
 	if (was_open)
-		ast_verb (3, "[%s] Sound Card %s closed\n", PVT_ID(pvt), CONF_UNIQ(pvt, alsadev));
+		ast_verb (3, "[%s] Sound Card %s closed (playback: %u underruns, %u samples dropped, %u resets, %u write errors)\n",
+			PVT_ID(pvt), CONF_UNIQ(pvt, alsadev), pvt->uac_xruns, pvt->uac_dropped, pvt->uac_resets, pvt->uac_write_errors);
 }
 
 
