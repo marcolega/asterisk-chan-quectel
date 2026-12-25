@@ -161,10 +161,26 @@ static snd_pcm_t *alsa_card_init(char *dev, snd_pcm_stream_t stream,struct pvt *
 	if (err < 0)
 		ast_log(LOG_ERROR, "start threshold: %s\n", snd_strerror(err));
 
-	if (stream == SND_PCM_STREAM_PLAYBACK)
+	if (stream == SND_PCM_STREAM_PLAYBACK) {
+		/* Playback never stops on an underrun: when a frame comes late the
+		 * modem gets silence, then the frame, instead of a stream stop and
+		 * restart. Frames from the network come in bursts (40 ms packets
+		 * with jitter from some SIP devices), and on firmware A0.305 a
+		 * few hundred stop/restart cycles in a call make the modem stop
+		 * taking playback data altogether. */
+		snd_pcm_uframes_t boundary = 0;
+
+		snd_pcm_sw_params_get_boundary(swparams, &boundary);
+		stop_threshold = boundary;
+		err = snd_pcm_sw_params_set_silence_threshold(handle, swparams, 0);
+		if (err < 0)
+			ast_log(LOG_ERROR, "silence threshold: %s\n", snd_strerror(err));
+		err = snd_pcm_sw_params_set_silence_size(handle, swparams, boundary);
+		if (err < 0)
+			ast_log(LOG_ERROR, "silence size: %s\n", snd_strerror(err));
+	} else {
 		stop_threshold = buffer_size;
-	else
-		stop_threshold = buffer_size;
+	}
 
 	err = snd_pcm_sw_params_set_stop_threshold(handle, swparams, stop_threshold);
 	if (err < 0)
@@ -245,7 +261,7 @@ EXPORT_DEF void pvt_soundcard_close(struct pvt * pvt)
 	pvt->audio_fd = -1;
 	pvt->uac_readpos = 0;
 	if (was_open)
-		ast_verb (3, "[%s] Sound Card %s closed (playback: %u underruns, %u samples dropped, %u resets, %u write errors)\n",
+		ast_verb (3, "[%s] Sound Card %s closed (playback: %u late frames, %u samples dropped, %u resets, %u write errors)\n",
 			PVT_ID(pvt), CONF_UNIQ(pvt, alsadev), pvt->uac_xruns, pvt->uac_dropped, pvt->uac_resets, pvt->uac_write_errors);
 }
 

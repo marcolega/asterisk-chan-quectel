@@ -1145,7 +1145,8 @@ e_return:
 	 * dropped, and a stream that stops draining is reset. */
 	snd_pcm_sframes_t frames = f->datalen / 2;
 	snd_pcm_sframes_t res = 0;
-	int tries;
+	snd_pcm_uframes_t bufsize = 0, periodsize = 0;
+	int tries, late = 0;
 
 	while (ast_mutex_trylock (&pvt->lock))
 	{
@@ -1157,7 +1158,23 @@ e_return:
 		return 0;
 	}
 
-	for (tries = 0; tries < 2; tries++) {
+	/* The playback stream never stops (see alsa_card_init): if the queue
+	 * ran dry the modem has played silence past our last sample, and
+	 * avail is more than the buffer. Move to where the modem is now so
+	 * this frame plays at once. Keep at most UAC_MAX_DELAY_MS queued:
+	 * beyond that drop the frame, so a burst does not add lasting lag. */
+	if (snd_pcm_get_params(pvt->ocard, &bufsize, &periodsize) == 0) {
+		snd_pcm_sframes_t avail = snd_pcm_avail_update(pvt->ocard);
+
+		if (avail > (snd_pcm_sframes_t) bufsize) {
+			pvt->uac_xruns++;
+			snd_pcm_forward(pvt->ocard, avail - bufsize);
+		} else if (avail >= 0 && (snd_pcm_sframes_t) bufsize - avail + frames > UAC_MAX_DELAY_MS * 8) {
+			late = 1;
+		}
+	}
+
+	for (tries = 0; !late && tries < 2; tries++) {
 		res = snd_pcm_writei(pvt->ocard, f->data.ptr, frames);
 		if (res != -EPIPE && res != -ESTRPIPE)
 			break;
@@ -1173,7 +1190,9 @@ e_return:
 	if (res == frames) {
 		pvt->uac_full_since = ast_tv(0, 0);
 	} else if (res >= 0) {
-		/* no room for (all of) the frame: drop the rest */
+		/* no room for (all of) the frame, or too much audio queued
+		 * already: drop the rest; if this lasts the modem is not
+		 * taking audio any more and the stream is reset */
 		pvt->uac_dropped += frames - res;
 		PVT_STAT(pvt, write_rb_overflow) ++;
 		PVT_STAT(pvt, write_rb_overflow_bytes) += (frames - res) * 2;

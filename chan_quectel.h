@@ -29,6 +29,7 @@
 #include <alsa/asoundlib.h>
 #define PERIOD_FRAMES           80
 #define UAC_STALL_MS            1000	/* UAC: reset playback if no frame fits for this long */
+#define UAC_MAX_DELAY_MS        160	/* UAC: drop playback frames beyond this much queued audio */
 #define DESIRED_RATE 8000
 #define ALSA_PCM_NEW_HW_PARAMS_API
 #define ALSA_PCM_NEW_SW_PARAMS_API
@@ -144,7 +145,7 @@ typedef struct pvt
         snd_pcm_t               *icard, *ocard;
 	int			uac_readpos;			/*!< UAC: samples already read into the current frame */
 	struct timeval		uac_full_since;			/*!< UAC: first write that found the playback buffer full (zero when not full) */
-	unsigned int		uac_xruns;			/*!< UAC: playback underruns recovered in this call */
+	unsigned int		uac_xruns;			/*!< UAC: playback frames that came after the queue ran dry (modem got silence) */
 	unsigned int		uac_dropped;			/*!< UAC: playback samples dropped for lack of room in this call */
 	unsigned int		uac_resets;			/*!< UAC: playback stream reset because it stopped draining */
 	unsigned int		uac_write_errors;		/*!< UAC: other playback write errors in this call */
