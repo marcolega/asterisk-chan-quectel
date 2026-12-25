@@ -765,6 +765,17 @@ static void* do_monitor_phone (void* data)
 			ecmd = at_queue_head_cmd (pvt);
 			if(ecmd)
 			{
+				/* This wait may have started before another thread (hangup,
+				 * CLI, SMS) wrote the command now at the head of the queue:
+				 * the idle wait then ends a few ms after the write. Only a
+				 * written command whose own timeout has passed means a lost
+				 * modem; otherwise wait again for its response. */
+				if(ecmd->length == 0 && ast_tvdiff_ms(ecmd->timeout, ast_tvnow()) > 0)
+				{
+					ast_debug (1, "[%s] idle wait ended while '%s' was just written, waiting for its response\n", dev, at_cmd2str (ecmd->cmd));
+					ast_mutex_unlock (&pvt->lock);
+					continue;
+				}
 				ast_log (LOG_ERROR, "[%s] timedout while waiting '%s' in response to '%s'\n", dev, at_res2str (ecmd->res), at_cmd2str (ecmd->cmd));
 				goto e_cleanup;
 			}
